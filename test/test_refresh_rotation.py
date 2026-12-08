@@ -39,7 +39,7 @@ REFUSED = {"errors": [{"details": "Project X is not active!"}], "size": 1, "type
 class RefreshRotationTest(unittest.TestCase):
     def client(self, resp):
         c = CredmgrClient("cm.invalid", retries=0)
-        c.session = FakeSession(resp)
+        c.session = c._session_once = FakeSession(resp)
         return c
 
     def refresh(self, client, file_path=None):
@@ -96,6 +96,64 @@ class RefreshRotationTest(unittest.TestCase):
             tokens = self.refresh(self.client(response(200, {"data": [data]})), path)
             self.assertEqual(tokens[0]["refresh_token"], "NEW")
             self.assertEqual(json.loads(path.read_text())["id_token"], "ID2")
+
+
+class RefreshIsSentOnceTest(unittest.TestCase):
+    """A real HTTP round trip: the client's automatic retries must not apply."""
+
+    def serve(self, status, headers):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                seen.append(json.loads(self.rfile.read(length))["refresh_token"])
+                payload = json.dumps(REFUSED).encode()
+                self.send_response(status)
+                # Only the first reply carries the replacement, as with a real
+                # Credential Manager: a re-sent token is refused outright.
+                if len(seen) == 1:
+                    for k, v in headers.items():
+                        self.send_header(k, v)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                seen.append("GET")
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}", seen
+
+    def test_a_failed_refresh_is_not_resent_and_the_replacement_survives(self):
+        url, seen = self.serve(500, {"X-Refresh-Token": "NEW"})
+        client = CredmgrClient(url, retries=3, backoff_factor=0)
+        with TemporaryDirectory() as d:
+            path = Path(d) / "tokens.json"
+            with self.assertRaises(CredMgrHTTPError) as ctx:
+                client.refresh(refresh_token="OLD", project_id="p1", file_path=path)
+            self.assertEqual(seen, ["OLD"])
+            self.assertEqual(ctx.exception.refresh_token, "NEW")
+            self.assertEqual(json.loads(path.read_text()), {"refresh_token": "NEW"})
+
+    def test_other_requests_are_still_retried(self):
+        url, seen = self.serve(503, {})
+        client = CredmgrClient(url, retries=2, backoff_factor=0)
+        with self.assertRaises(CredMgrHTTPError):
+            client._req("GET", "/version")
+        self.assertEqual(seen, ["GET", "GET", "GET"])
 
 
 class ManagerKeepsRotatedTokenTest(unittest.TestCase):

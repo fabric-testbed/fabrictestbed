@@ -367,6 +367,9 @@ class CredmgrClient:
         self.base_url = base
         self.timeout = timeout
         self.session = self._build_session(retries, backoff_factor)
+        # For requests that spend something on arrival (a single-use refresh
+        # token): sending them again after a failure can only fail differently.
+        self._session_once = self._build_session(retries, backoff_factor, resend=False)
         self.log = logger or logging.getLogger("fabric.credmgr")
         self.http_debug = http_debug
         self.cookie_provider = cookie_provider
@@ -378,13 +381,19 @@ class CredmgrClient:
     # -------------
 
     @staticmethod
-    def _build_session(retries: int, backoff: float) -> requests.Session:
+    def _build_session(retries: int, backoff: float, resend: bool = True) -> requests.Session:
+        """
+        :param resend: False for requests that must reach the server at most
+            once: only failures to connect are retried, never a request that
+            was sent (no retry on an error status or a lost response).
+        """
         s = requests.Session()
         retry = Retry(
             total=retries,
             connect=retries,
-            read=retries,
-            status=retries,
+            read=retries if resend else 0,
+            status=retries if resend else 0,
+            other=retries if resend else 0,
             backoff_factor=backoff,
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=frozenset(["GET", "POST", "PUT", "DELETE"]),
@@ -405,8 +414,10 @@ class CredmgrClient:
         json_body: Optional[Dict[str, Any]] = None,
         data: Optional[Union[str, bytes]] = None,
         cookie: Optional[str] = None,
+        resend: bool = True,
     ) -> requests.Response:
         url = self.base_url + path.lstrip("/")
+        session = self.session if resend else self._session_once
         hdrs = {"Accept": "application/json"}
         if headers:
             hdrs.update(headers)
@@ -416,7 +427,7 @@ class CredmgrClient:
             cookies[self.cookie_name] = cookie
 
         t0 = time.perf_counter()
-        resp = self.session.request(
+        resp = session.request(
             method=method,
             url=url,
             headers=hdrs,
@@ -844,7 +855,10 @@ class CredmgrClient:
 
         body = {"refresh_token": refresh_token}
         try:
-            resp = self._req("POST", "/tokens/refresh", params=params, json_body=body)
+            # Never re-sent: the refresh token is single use, so a second
+            # attempt with the same one is refused and would also discard the
+            # replacement the first response carried.
+            resp = self._req("POST", "/tokens/refresh", params=params, json_body=body, resend=False)
         except CredMgrHTTPError as e:
             # The request failed, but the refresh token that was sent has been
             # used up. Keep the replacement, or the next attempt (e.g. for
