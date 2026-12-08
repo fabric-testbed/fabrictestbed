@@ -252,11 +252,20 @@ class CredMgrValidationError(CredMgrError):
     pass
 
 
+REFRESH_TOKEN_HEADER = "X-Refresh-Token"
+
+
 class CredMgrHTTPError(CredMgrError):
-    def __init__(self, status_code: int, message: str, body_preview: str = ""):
+    def __init__(self, status_code: int, message: str, body_preview: str = "",
+                 refresh_token: Optional[str] = None):
         super().__init__(f"{status_code}: {message}\n{body_preview}")
         self.status_code = status_code
         self.body_preview = body_preview
+        # Replacement refresh token from the X-Refresh-Token response header:
+        # set when a refresh failed after the Credential Manager had already
+        # exchanged (and so invalidated) the one that was sent. Kept out of
+        # the message, which callers log.
+        self.refresh_token = refresh_token
 
 
 # =========================
@@ -446,7 +455,8 @@ class CredmgrClient:
                         "response_text": resp.text[:2000],
                     },
                 )
-            raise CredMgrHTTPError(resp.status_code, "HTTP request failed", resp.text[:2000])
+            raise CredMgrHTTPError(resp.status_code, "HTTP request failed", resp.text[:2000],
+                                   refresh_token=resp.headers.get(REFRESH_TOKEN_HEADER))
         return resp
 
     @staticmethod
@@ -833,7 +843,15 @@ class CredmgrClient:
             params["project_name"] = project_name
 
         body = {"refresh_token": refresh_token}
-        resp = self._req("POST", "/tokens/refresh", params=params, json_body=body)
+        try:
+            resp = self._req("POST", "/tokens/refresh", params=params, json_body=body)
+        except CredMgrHTTPError as e:
+            # The request failed, but the refresh token that was sent has been
+            # used up. Keep the replacement, or the next attempt (e.g. for
+            # another project) fails too and the user has to log in again.
+            if e.refresh_token and file_path:
+                self._save_rotated_refresh_token(file_path, e.refresh_token)
+            raise
         payload = self._json(resp)
         data = payload.get("data") or []
 
@@ -940,6 +958,18 @@ class CredmgrClient:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w") as f:
             json.dump(token_data, f, indent=2)
+
+    @classmethod
+    def _save_rotated_refresh_token(cls, file_path: Union[str, Path], refresh_token: str) -> None:
+        """Replace only the refresh token in the token file, keeping the rest."""
+        try:
+            token_data = cls.load_file(file_path)
+        except (OSError, ValueError):
+            token_data = {}
+        if not isinstance(token_data, dict):
+            token_data = {}
+        token_data["refresh_token"] = refresh_token
+        cls.save_file(file_path, token_data)
 
     @staticmethod
     def load_file(file_path: Union[str, Path]) -> Dict[str, Any]:
