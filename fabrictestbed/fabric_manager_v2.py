@@ -308,7 +308,11 @@ class FabricManagerV2(TopologyQueryAPI):
         except FabricManagerException:
             raise
         except Exception as e:
-            raise FabricManagerException(f"Token refresh failed: {e}")
+            # The token that was sent is spent; continue with its replacement.
+            rotated = getattr(e, "refresh_token", None)
+            if rotated:
+                self._tokens["refresh_token"] = rotated
+            raise FabricManagerException(f"Token refresh failed: {e}") from e
 
     def ensure_valid_id_token(self, id_token: Optional[str] = None) -> str:
         """

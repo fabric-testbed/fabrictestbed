@@ -252,11 +252,20 @@ class CredMgrValidationError(CredMgrError):
     pass
 
 
+REFRESH_TOKEN_HEADER = "X-Refresh-Token"
+
+
 class CredMgrHTTPError(CredMgrError):
-    def __init__(self, status_code: int, message: str, body_preview: str = ""):
+    def __init__(self, status_code: int, message: str, body_preview: str = "",
+                 refresh_token: Optional[str] = None):
         super().__init__(f"{status_code}: {message}\n{body_preview}")
         self.status_code = status_code
         self.body_preview = body_preview
+        # Replacement refresh token from the X-Refresh-Token response header:
+        # set when a refresh failed after the Credential Manager had already
+        # exchanged (and so invalidated) the one that was sent. Kept out of
+        # the message, which callers log.
+        self.refresh_token = refresh_token
 
 
 # =========================
@@ -358,6 +367,9 @@ class CredmgrClient:
         self.base_url = base
         self.timeout = timeout
         self.session = self._build_session(retries, backoff_factor)
+        # For requests that spend something on arrival (a single-use refresh
+        # token): sending them again after a failure can only fail differently.
+        self._session_once = self._build_session(retries, backoff_factor, resend=False)
         self.log = logger or logging.getLogger("fabric.credmgr")
         self.http_debug = http_debug
         self.cookie_provider = cookie_provider
@@ -369,13 +381,19 @@ class CredmgrClient:
     # -------------
 
     @staticmethod
-    def _build_session(retries: int, backoff: float) -> requests.Session:
+    def _build_session(retries: int, backoff: float, resend: bool = True) -> requests.Session:
+        """
+        :param resend: False for requests that must reach the server at most
+            once: only failures to connect are retried, never a request that
+            was sent (no retry on an error status or a lost response).
+        """
         s = requests.Session()
         retry = Retry(
             total=retries,
             connect=retries,
-            read=retries,
-            status=retries,
+            read=retries if resend else 0,
+            status=retries if resend else 0,
+            other=retries if resend else 0,
             backoff_factor=backoff,
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=frozenset(["GET", "POST", "PUT", "DELETE"]),
@@ -396,8 +414,10 @@ class CredmgrClient:
         json_body: Optional[Dict[str, Any]] = None,
         data: Optional[Union[str, bytes]] = None,
         cookie: Optional[str] = None,
+        resend: bool = True,
     ) -> requests.Response:
         url = self.base_url + path.lstrip("/")
+        session = self.session if resend else self._session_once
         hdrs = {"Accept": "application/json"}
         if headers:
             hdrs.update(headers)
@@ -407,7 +427,7 @@ class CredmgrClient:
             cookies[self.cookie_name] = cookie
 
         t0 = time.perf_counter()
-        resp = self.session.request(
+        resp = session.request(
             method=method,
             url=url,
             headers=hdrs,
@@ -416,6 +436,9 @@ class CredmgrClient:
             data=data,
             cookies=cookies if cookies else None,
             timeout=self.timeout,
+            # A 307/308 redirect replays the request body; a request that must
+            # be sent once is not followed and fails as a non-2xx response.
+            allow_redirects=resend,
         )
         dt = (time.perf_counter() - t0) * 1000.0
         self.log.info(
@@ -446,7 +469,8 @@ class CredmgrClient:
                         "response_text": resp.text[:2000],
                     },
                 )
-            raise CredMgrHTTPError(resp.status_code, "HTTP request failed", resp.text[:2000])
+            raise CredMgrHTTPError(resp.status_code, "HTTP request failed", resp.text[:2000],
+                                   refresh_token=resp.headers.get(REFRESH_TOKEN_HEADER))
         return resp
 
     @staticmethod
@@ -833,7 +857,18 @@ class CredmgrClient:
             params["project_name"] = project_name
 
         body = {"refresh_token": refresh_token}
-        resp = self._req("POST", "/tokens/refresh", params=params, json_body=body)
+        try:
+            # Never re-sent: the refresh token is single use, so a second
+            # attempt with the same one is refused and would also discard the
+            # replacement the first response carried.
+            resp = self._req("POST", "/tokens/refresh", params=params, json_body=body, resend=False)
+        except CredMgrHTTPError as e:
+            # The request failed, but the refresh token that was sent has been
+            # used up. Keep the replacement, or the next attempt (e.g. for
+            # another project) fails too and the user has to log in again.
+            if e.refresh_token and file_path:
+                self._save_rotated_refresh_token(file_path, e.refresh_token)
+            raise
         payload = self._json(resp)
         data = payload.get("data") or []
 
@@ -940,6 +975,18 @@ class CredmgrClient:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w") as f:
             json.dump(token_data, f, indent=2)
+
+    @classmethod
+    def _save_rotated_refresh_token(cls, file_path: Union[str, Path], refresh_token: str) -> None:
+        """Replace only the refresh token in the token file, keeping the rest."""
+        try:
+            token_data = cls.load_file(file_path)
+        except (OSError, ValueError):
+            token_data = {}
+        if not isinstance(token_data, dict):
+            token_data = {}
+        token_data["refresh_token"] = refresh_token
+        cls.save_file(file_path, token_data)
 
     @staticmethod
     def load_file(file_path: Union[str, Path]) -> Dict[str, Any]:
