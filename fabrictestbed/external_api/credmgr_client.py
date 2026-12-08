@@ -436,6 +436,9 @@ class CredmgrClient:
             data=data,
             cookies=cookies if cookies else None,
             timeout=self.timeout,
+            # A 307/308 redirect replays the request body; a request that must
+            # be sent once is not followed and fails as a non-2xx response.
+            allow_redirects=resend,
         )
         dt = (time.perf_counter() - t0) * 1000.0
         self.log.info(

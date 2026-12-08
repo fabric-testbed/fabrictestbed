@@ -126,6 +126,9 @@ class RefreshIsSentOnceTest(unittest.TestCase):
             def do_GET(self):
                 seen.append("GET")
                 self.send_response(status)
+                if len(seen) == 1:
+                    for k, v in headers.items():
+                        self.send_header(k, v)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -147,6 +150,27 @@ class RefreshIsSentOnceTest(unittest.TestCase):
             self.assertEqual(seen, ["OLD"])
             self.assertEqual(ctx.exception.refresh_token, "NEW")
             self.assertEqual(json.loads(path.read_text()), {"refresh_token": "NEW"})
+
+    def test_a_redirect_does_not_replay_the_refresh_token(self):
+        for status in (307, 308):
+            with self.subTest(status=status):
+                # Redirect back to the same server: following it would POST the
+                # token a second time.
+                url, seen = self.serve(status, {"Location": "/tokens/refresh"})
+                client = CredmgrClient(url, retries=3, backoff_factor=0)
+                with self.assertRaises(CredMgrHTTPError) as ctx:
+                    client.refresh(refresh_token="OLD", project_id="p1")
+                self.assertEqual(ctx.exception.status_code, status)
+                self.assertEqual(seen, ["OLD"])
+
+    def test_other_requests_still_follow_redirects(self):
+        url, seen = self.serve(307, {"Location": "/version"})
+        client = CredmgrClient(url, retries=0)
+        with self.assertRaises(CredMgrHTTPError):
+            client._req("GET", "/start")
+        # first reply redirects (it alone carries the Location header), the
+        # follow-up request is made
+        self.assertEqual(seen, ["GET", "GET"])
 
     def test_other_requests_are_still_retried(self):
         url, seen = self.serve(503, {})
