@@ -20,6 +20,17 @@ This package supports User facing APIs for interacting with FABRIC testbed servi
 ## Requirements
 Python 3.9+
 
+### Post-quantum token signatures
+The Credential Manager can publish a post-quantum (ML-DSA) signing key beside its RSA key, and later sign
+FABRIC tokens with it. From 2.0.11 this library requires `fabric_fss_utils >= 1.8.0` and `cryptography >= 48`,
+which validate tokens signed with either key. Earlier releases reject every token, RS256 ones included, once
+the ML-DSA key is published, so upgrade before then:
+```
+$ pip install --upgrade fabrictestbed
+```
+An ML-DSA-65 signature makes a token about 4 KB larger. Anything of your own that passes the token on in an
+`Authorization` header, or stores it, has to allow for that.
+
 ## Installation
 ```
 $ pip install fabrictestbed
