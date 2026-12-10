@@ -17,7 +17,8 @@ keywords = ["Swagger", "FABRIC Python Client Library"]
 
 requires-python = '>=3.9'
 dependencies = [
-    "fabric_fss_utils>=1.7.0",
+    "fabric_fss_utils>=1.8.0",
+    "cryptography>=48",
     "fabric-credmgr-client==1.6.2",
     "fabric-orchestrator-client==2.0.0",
     ]
