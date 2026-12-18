@@ -20,7 +20,7 @@ dependencies = [
     "fabric_fss_utils>=1.8.0",
     "cryptography>=48",
     "fabric-credmgr-client==1.6.2",
-    "fabric-orchestrator-client==2.0.1",
+    "fabric-orchestrator-client==2.1.0",
     ]
 
 [project.optional-dependencies]
