@@ -517,6 +517,31 @@ class FabricManagerV2(TopologyQueryAPI):
         """
         return self.credmgr.tokens(return_fmt="dict", **kwargs)  # type: ignore[arg-type]
 
+    def create_agent_token(
+        self,
+        *,
+        slices: List[str],
+        lifetime_hours: int = 4,
+        comment: Optional[str] = None,
+        id_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Mint an agent token from this manager's (or the given) identity token.
+
+        See :meth:`CredmgrClient.create_agent_token`. Use the result with
+        ``fabrictestbed.external_api.client_headers.orchestrator_token`` to run Orchestrator calls
+        under it.
+
+        :param slices: slice ids and/or "new", at most 100
+        :param lifetime_hours: requested lifetime, capped by the Credential Manager
+        :param comment: optional, 10 to 100 characters
+        :param id_token: parent token; defaults to the stored, auto-refreshed token
+        :return: token dictionary (``id_token``, ``token_hash``, ``expires_at``, ...)
+        """
+        return self.credmgr.create_agent_token(  # type: ignore[return-value]
+            id_token=self.ensure_valid_id_token(id_token), slices=slices,
+            lifetime_hours=lifetime_hours, comment=comment, return_fmt="dict")
+
     def tokens_revoke(self, **kwargs) -> None:
         """
         Revoke a FABRIC token.
