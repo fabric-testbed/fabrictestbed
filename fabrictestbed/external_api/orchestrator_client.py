@@ -18,7 +18,7 @@ from urllib3.util.retry import Retry
 
 from fim.user import GraphFormat
 
-from fabrictestbed.external_api.client_headers import get_client_headers
+from fabrictestbed.external_api.client_headers import get_client_headers, get_orchestrator_token
 from fim.user.topology import ExperimentTopology, AdvertizedTopology
 
 
@@ -466,7 +466,8 @@ class OrchestratorClient:
         url = self.base_url + path.lstrip("/")
         headers: Dict[str, str] = get_client_headers()
         if token:
-            headers.update(_bearer_headers(token))
+            # A narrower token set for this block of work (e.g. an agent token) replaces the caller's
+            headers.update(_bearer_headers(get_orchestrator_token() or token))
         if extra_headers:
             headers.update(extra_headers)
 
