@@ -25,6 +25,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from fabrictestbed.external_api.client_headers import get_client_headers
+
 # Optional: if present, we can do GUI login to get a cookie.
 try:
     from fabric_cm.credmgr.session_helper import SessionHelper  # type: ignore
@@ -418,7 +420,7 @@ class CredmgrClient:
     ) -> requests.Response:
         url = self.base_url + path.lstrip("/")
         session = self.session if resend else self._session_once
-        hdrs = {"Accept": "application/json"}
+        hdrs = {"Accept": "application/json", **get_client_headers()}
         if headers:
             hdrs.update(headers)
 
