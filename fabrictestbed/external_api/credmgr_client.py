@@ -880,6 +880,59 @@ class CredmgrClient:
         tokens = [TokenDTO.from_dict(x) for x in data]
         return [t.to_dict() for t in tokens] if return_fmt == "dict" else tokens
 
+    #: Credential Manager limit on agent_scope.slices
+    AGENT_SCOPE_MAX = 100
+
+    def create_agent_token(
+        self,
+        *,
+        id_token: str,
+        slices: List[str],
+        lifetime_hours: int = 4,
+        comment: Optional[str] = None,
+        return_fmt: Literal["dict", "dto"] = "dict",
+    ) -> TokenDTO | Dict[str, Any]:
+        """
+        Mint an agent token from a FABRIC identity token (``POST /tokens/create_agent``).
+
+        The agent token carries the parent token's identity and projects, ``actor: agent``, a new
+        ``jti``, the parent's sha256 as ``parent`` and ``agent_scope.slices``. The Orchestrator lets
+        it reach only those slices; ``"new"`` in ``slices`` lets it create slices and reach the ones
+        it creates. It expires no later than the parent, has no refresh token, cannot mint further
+        agent tokens, and is revoked when the parent is revoked or deleted. Revoke it on its own
+        with ``revoke(token_type="identity", token_hash=...)``.
+
+        The request is sent at most once: a retry after a lost response would mint a second token.
+
+        :param id_token: the user's FABRIC identity token (not an agent token)
+        :param slices: slice ids and/or "new", at most 100
+        :param lifetime_hours: requested lifetime; the Credential Manager caps it at the parent's
+            expiry and its own maximum
+        :param comment: optional, 10 to 100 characters
+        :return: the new token (``id_token``, ``token_hash``, ``expires_at``, ...)
+        """
+        if not id_token:
+            raise CredMgrValidationError("id_token is required to mint an agent token")
+        if isinstance(slices, str) or not slices or not all(isinstance(x, str) and x for x in slices):
+            raise CredMgrValidationError("slices must be a non-empty list of slice ids and/or 'new'")
+        if len(slices) > self.AGENT_SCOPE_MAX:
+            raise CredMgrValidationError(f"at most {self.AGENT_SCOPE_MAX} slices in an agent token's scope")
+        if lifetime_hours < 1:
+            raise CredMgrValidationError("lifetime_hours must be at least 1")
+        if comment is not None and not 10 <= len(comment) <= 100:
+            raise CredMgrValidationError("comment must be 10 to 100 characters")
+
+        body: Dict[str, Any] = {"slices": list(slices), "lifetime": lifetime_hours}
+        if comment is not None:
+            body["comment"] = comment
+        headers = {"Authorization": f"Bearer {id_token}", "Content-Type": "application/json"}
+        resp = self._req("POST", "/tokens/create_agent", headers=headers, json_body=body, resend=False)
+        data = self._json(resp).get("data") or []
+        if not data or not data[0].get("id_token"):
+            raise CredMgrError("Credential Manager returned no agent token")
+        token = TokenDTO.from_dict(data[0])
+        return token.to_dict() if return_fmt == "dict" else token
+
     def revoke(
         self,
         *,
