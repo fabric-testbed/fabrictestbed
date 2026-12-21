@@ -17,6 +17,9 @@ Every request carries ``User-Agent: fabrictestbed/<version>``. An application bu
 Context headers override process headers, which override the defaults. The services use these
 headers for metrics only; they are declared by the client and are not checked, so they must not be
 used for access decisions.
+
+:func:`orchestrator_token` is the one setting here that the services do check: inside its block,
+Orchestrator requests carry the given token (an agent token, for example) instead of the caller's.
 """
 from __future__ import annotations
 
@@ -82,3 +85,37 @@ def get_client_headers() -> Dict[str, str]:
         result.update(_process_headers)
     result.update(_context_headers.get() or {})
     return result
+
+
+# ---- Orchestrator token for one block of work
+
+_orchestrator_token: ContextVar[Optional[str]] = ContextVar("fabrictestbed_orchestrator_token", default=None)
+
+
+@contextlib.contextmanager
+def orchestrator_token(token: Optional[str]) -> Iterator[None]:
+    """
+    Send ``token`` instead of the caller's token on Orchestrator requests made inside this block, in
+    this thread or task only. An application uses it to act under a narrower token, such as an agent
+    token from the Credential Manager (``POST /credmgr/tokens/create_agent``), which the Orchestrator
+    limits to the slices in its scope.
+
+    Only Orchestrator requests are affected: the Credential Manager and other services keep the
+    caller's token, so token refresh is unchanged. Requests that send no token stay unauthenticated.
+    ``None`` leaves the enclosing block's token, if any, in force.
+    """
+    if token is not None:
+        token = str(token).strip()
+        if not token or any(c in token for c in "\r\n "):
+            raise ValueError("Orchestrator token must be a non-empty token without whitespace")
+    current = _orchestrator_token.get()
+    handle = _orchestrator_token.set(token if token is not None else current)
+    try:
+        yield
+    finally:
+        _orchestrator_token.reset(handle)
+
+
+def get_orchestrator_token() -> Optional[str]:
+    """The token set by the innermost :func:`orchestrator_token` block, or None."""
+    return _orchestrator_token.get()
