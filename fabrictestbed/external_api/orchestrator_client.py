@@ -17,6 +17,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from fim.user import GraphFormat
+
+from fabrictestbed.external_api.client_headers import get_client_headers
 from fim.user.topology import ExperimentTopology, AdvertizedTopology
 
 
@@ -462,7 +464,7 @@ class OrchestratorClient:
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> requests.Response:
         url = self.base_url + path.lstrip("/")
-        headers: Dict[str, str] = {}
+        headers: Dict[str, str] = get_client_headers()
         if token:
             headers.update(_bearer_headers(token))
         if extra_headers:
