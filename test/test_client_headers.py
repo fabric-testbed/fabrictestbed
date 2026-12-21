@@ -157,6 +157,34 @@ class OrchestratorTokenTest(unittest.TestCase):
             seen["to_thread"] = asyncio.run(run())
         self.assertEqual({"thread": None, "to_thread": "a"}, seen)
 
+    def test_callable_is_called_per_request_and_only_when_needed(self):
+        client = OrchestratorClient("orchestrator.example.org")
+        client.session = FakeSession()
+        calls = []
+
+        def source():
+            calls.append(1)
+            return f"agent-{len(calls)}"
+        with ch.orchestrator_token(source):
+            self.assertEqual([], calls)                 # nothing is fetched up front
+            client._req("GET", "/version")              # no token sent, none fetched
+            client._req("GET", "/slices", token="user-token")
+            client._req("GET", "/slices", token="user-token")
+        self.assertEqual(2, len(calls))
+        self.assertEqual("Bearer agent-1", client.session.calls[1]["Authorization"])
+        self.assertEqual("Bearer agent-2", client.session.calls[2]["Authorization"])
+
+    def test_failing_callable_fails_the_request_closed(self):
+        client = OrchestratorClient("orchestrator.example.org")
+        client.session = FakeSession()
+
+        def source():
+            raise RuntimeError("no agent token")
+        with ch.orchestrator_token(source):
+            with self.assertRaises(RuntimeError):
+                client._req("GET", "/slices", token="user-token")
+        self.assertEqual([], client.session.calls)     # never sent with the user's token
+
     def test_bad_tokens_are_refused(self):
         for bad in ("", " ", "a b", "a\r\nX: y"):
             with self.assertRaises(ValueError, msg=repr(bad)):

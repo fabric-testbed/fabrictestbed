@@ -26,7 +26,7 @@ from __future__ import annotations
 import contextlib
 import threading
 from contextvars import ContextVar
-from typing import Dict, Iterator, Mapping, Optional
+from typing import Callable, Dict, Iterator, Mapping, Optional, Union
 
 USER_AGENT_HEADER = "User-Agent"
 
@@ -89,25 +89,38 @@ def get_client_headers() -> Dict[str, str]:
 
 # ---- Orchestrator token for one block of work
 
-_orchestrator_token: ContextVar[Optional[str]] = ContextVar("fabrictestbed_orchestrator_token", default=None)
+TokenSource = Union[str, Callable[[], str]]
+
+_orchestrator_token: ContextVar[Optional[TokenSource]] = ContextVar("fabrictestbed_orchestrator_token",
+                                                                     default=None)
+
+
+def _check_token(token) -> str:
+    token = str(token).strip() if token is not None else ""
+    if not token or any(c in token for c in "\r\n "):
+        raise ValueError("Orchestrator token must be a non-empty token without whitespace")
+    return token
 
 
 @contextlib.contextmanager
-def orchestrator_token(token: Optional[str]) -> Iterator[None]:
+def orchestrator_token(token: Optional[TokenSource]) -> Iterator[None]:
     """
-    Send ``token`` instead of the caller's token on Orchestrator requests made inside this block, in
+    Send another token instead of the caller's on Orchestrator requests made inside this block, in
     this thread or task only. An application uses it to act under a narrower token, such as an agent
     token from the Credential Manager (``POST /credmgr/tokens/create_agent``), which the Orchestrator
     limits to the slices in its scope.
+
+    ``token`` is the token, or a callable returning it. A callable is called on each Orchestrator
+    request that sends a token, so the token is obtained only when one is needed and can be renewed
+    in between; if it raises, that request fails with its exception and is not sent with the
+    caller's token instead.
 
     Only Orchestrator requests are affected: the Credential Manager and other services keep the
     caller's token, so token refresh is unchanged. Requests that send no token stay unauthenticated.
     ``None`` leaves the enclosing block's token, if any, in force.
     """
-    if token is not None:
-        token = str(token).strip()
-        if not token or any(c in token for c in "\r\n "):
-            raise ValueError("Orchestrator token must be a non-empty token without whitespace")
+    if token is not None and not callable(token):
+        token = _check_token(token)
     current = _orchestrator_token.get()
     handle = _orchestrator_token.set(token if token is not None else current)
     try:
@@ -117,5 +130,11 @@ def orchestrator_token(token: Optional[str]) -> Iterator[None]:
 
 
 def get_orchestrator_token() -> Optional[str]:
-    """The token set by the innermost :func:`orchestrator_token` block, or None."""
-    return _orchestrator_token.get()
+    """
+    The token set by the innermost :func:`orchestrator_token` block, or None. A callable is called
+    here; its exceptions propagate.
+    """
+    source = _orchestrator_token.get()
+    if source is None:
+        return None
+    return _check_token(source() if callable(source) else source)
